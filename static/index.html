@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14110f">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/static/icon-192.png">
+<title>තක්ෂිලා</title>
+<style>
+:root{--bg:#14110f;--panel:#1f1a17;--line:#3a312b;--text:#f3ece4;--mute:#a39688;--you:#2b2420;--accent:#e0a458}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--text);font-family:"Noto Sans Sinhala","Iskoola Pota",system-ui,sans-serif;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
+header h1{font-size:1.15rem;font-weight:600;flex:1}
+#state{font-size:.8rem;color:var(--mute)}
+.icon-btn{background:none;border:1px solid var(--line);color:var(--text);border-radius:50%;width:38px;height:38px;font-size:1rem}
+.icon-btn.off{color:var(--mute)}
+#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:88%;padding:10px 14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:14px}
+.msg.user{align-self:flex-end;background:var(--you);border-bottom-right-radius:4px}
+.msg.ai{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+.hint{margin:auto;text-align:center;color:var(--mute);line-height:1.8}
+form{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--panel)}
+input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:22px;padding:11px 16px;font:inherit;font-size:1rem}
+input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form button{border:0;border-radius:50%;width:44px;height:44px;font-size:1.1rem;color:#14110f;background:var(--accent)}
+#mic.on{background:#c0392b;color:#fff;animation:p 1s infinite}
+@keyframes p{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){#mic.on{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>තක්ෂිලා</h1>
+  <span id="state">සූදානම්</span>
+  <button class="icon-btn" id="spk" title="හඬින් පිළිතුරු" aria-label="හඬින් පිළිතුරු">🔊</button>
+  <button class="icon-btn" id="clr" title="අලුත් සංවාදයක්" aria-label="අලුත් සංවාදයක්">🗑</button>
+</header>
+<div id="log"></div>
+<form id="f">
+  <button type="button" id="mic" aria-label="කතා කරන්න">🎤</button>
+  <input id="t" placeholder="ප්‍රශ්නයක් අහන්න..." autocomplete="off">
+  <button type="submit" aria-label="යවන්න">➤</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const log = $("log"), stateEl = $("state"), input = $("t");
+let history = [], speak = true, busy = false, audio = null;
+
+try { history = JSON.parse(localStorage.getItem("h") || "[]"); speak = localStorage.getItem("s") !== "0"; } catch (e) {}
+const save = () => { try { localStorage.setItem("h", JSON.stringify(history.slice(-30))); localStorage.setItem("s", speak ? "1" : "0"); } catch (e) {} };
+
+function add(role, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + role;
+  d.textContent = text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+function render() {
+  log.innerHTML = "";
+  if (!history.length) {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.textContent = "ආයුබෝවන්! මම තක්ෂිලා.\nඕනෑම ප්‍රශ්නයක් අහන්න, ටයිප් කරන්න හෝ 🎤 එබීමෙන් කතා කරන්න.";
+    h.style.whiteSpace = "pre-line";
+    log.appendChild(h);
+  }
+  history.forEach(m => add(m.role, m.text));
+  $("spk").classList.toggle("off", !speak);
+}
+
+async function ask(q) {
+  if (busy || !q.trim()) return;
+  busy = true; stateEl.textContent = "සිතමින්...";
+  if (audio) audio.pause();
+  history.push({ role: "user", text: q }); save(); render();
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "දෝෂයක්");
+    history.push({ role: "ai", text: d.reply }); save(); render();
+    if (speak) say(d.reply);
+    else stateEl.textContent = "සූදානම්";
+  } catch (e) {
+    history.pop(); render();
+    add("ai", e.message === "Failed to fetch" ? "අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කරන්න." : e.message);
+    stateEl.textContent = "සූදානම්";
+  }
+  busy = false;
+}
+
+async function say(text) {
+  stateEl.textContent = "කියවමින්...";
+  try {
+    const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    if (!r.ok) throw 0;
+    audio = new Audio(URL.createObjectURL(await r.blob()));
+    audio.onended = () => stateEl.textContent = "සූදානම්";
+    await audio.play();
+  } catch (e) { stateEl.textContent = "සූදානම්"; }
+}
+
+$("f").onsubmit = e => { e.preventDefault(); const q = input.value; input.value = ""; ask(q); };
+$("spk").onclick = () => { speak = !speak; if (!speak && audio) audio.pause(); save(); render(); };
+$("clr").onclick = () => { history = []; save(); render(); };
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) { $("mic").style.display = "none"; }
+else {
+  const rec = new SR(); rec.lang = "si-LK";
+  rec.onstart = () => { $("mic").classList.add("on"); stateEl.textContent = "සවන් දෙමින්..."; };
+  rec.onend = () => { $("mic").classList.remove("on"); if (!busy) stateEl.textContent = "සූදානම්"; };
+  rec.onerror = () => { stateEl.textContent = "මයික් දෝෂයක්"; };
+  rec.onresult = e => ask(e.results[0][0].transcript);
+  $("mic").onclick = () => { if (audio) audio.pause(); try { rec.start(); } catch (e) {} };
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+render();
+</script>
+</body>
+</html>
